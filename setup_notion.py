@@ -17,9 +17,19 @@ import sys
 from dotenv import load_dotenv
 from notion_client import Client
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 NOTION_TOKEN = os.getenv("NOTION_TOKEN")
+
+RECIPE_PROPERTIES = {
+    "Name":       {"title": {}},
+    "URL":        {"url": {}},
+    "Servings":   {"rich_text": {}},
+    "Prep Time":  {"rich_text": {}},
+    "Cook Time":  {"rich_text": {}},
+    "Total Time": {"rich_text": {}},
+    "Tags":       {"multi_select": {}},
+}
 
 
 def extract_id(url_or_id):
@@ -32,19 +42,26 @@ def extract_id(url_or_id):
 
 def list_databases():
     client = Client(auth=NOTION_TOKEN)
-    results = client.search()
-    databases = [r for r in results.get("results", []) if r["object"] == "database"]
-    if not databases:
+    results = client.search(filter={"property": "object", "value": "data_source"})
+    data_sources = [r for r in results.get("results", []) if r.get("object") == "data_source"]
+    if not data_sources:
+        # Fall back to unfiltered search for older workspaces / mixed results
+        results = client.search()
+        data_sources = [r for r in results.get("results", []) if r.get("object") == "data_source"]
+    if not data_sources:
         print("No databases found. Make sure your integration is connected to the right pages.")
         return
-    print(f"\nFound {len(databases)} database(s) your integration can access:\n")
-    for db in databases:
-        title = db["title"][0]["plain_text"] if db["title"] else "(untitled)"
-        db_id = db["id"]
+    print(f"\nFound {len(data_sources)} data source(s) your integration can access:\n")
+    for ds in data_sources:
+        title = ds["title"][0]["plain_text"] if ds.get("title") else "(untitled)"
+        ds_id = ds["id"]
+        parent = ds.get("parent") or {}
+        database_id = parent.get("database_id", "(unknown database)")
         print(f"  {title}")
-        print(f"    ID: {db_id}")
+        print(f"    Database ID: {database_id}")
+        print(f"    Data Source ID: {ds_id}")
         print()
-    print("Run with --use <ID> to select one.")
+    print("Run with --use <Database ID> to select one.")
 
 
 def save_database_id(db_id):
@@ -62,18 +79,11 @@ def save_database_id(db_id):
 
 def create_database(parent_id):
     client = Client(auth=NOTION_TOKEN)
+    # Notion API 2025-09-03: schema lives under initial_data_source
     db = client.databases.create(
         parent={"type": "page_id", "page_id": parent_id},
         title=[{"type": "text", "text": {"content": "Recipes"}}],
-        properties={
-            "Name":       {"title": {}},
-            "URL":        {"url": {}},
-            "Servings":   {"rich_text": {}},
-            "Prep Time":  {"rich_text": {}},
-            "Cook Time":  {"rich_text": {}},
-            "Total Time": {"rich_text": {}},
-            "Tags":       {"multi_select": {}},
-        },
+        initial_data_source={"properties": RECIPE_PROPERTIES},
     )
     return db["id"], db["url"]
 
@@ -84,12 +94,21 @@ def check_database():
         sys.exit("NOTION_DATABASE_ID not set in .env")
     client = Client(auth=NOTION_TOKEN)
     db = client.databases.retrieve(database_id=db_id)
-    title = db["title"][0]["plain_text"] if db["title"] else "(untitled)"
+    title = db["title"][0]["plain_text"] if db.get("title") else "(untitled)"
     print(f"\nObject type: {db.get('object')}")
     print(f"Database: {title} ({db_id})")
-    print(f"Keys in response: {list(db.keys())}")
-    props = db.get("properties", {})
-    print(f"Properties ({len(props)}):")
+    data_sources = db.get("data_sources") or []
+    print(f"Data sources ({len(data_sources)}):")
+    for ds in data_sources:
+        print(f"  - {ds.get('name', '(unnamed)')}: {ds.get('id')}")
+
+    if not data_sources:
+        print("No data sources found on this database.")
+        return
+
+    ds = client.data_sources.retrieve(data_source_id=data_sources[0]["id"])
+    props = ds.get("properties", {})
+    print(f"Properties on primary data source ({len(props)}):")
     for name, prop in props.items():
         print(f"  - {name} ({prop['type']})")
 
