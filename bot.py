@@ -1,12 +1,14 @@
 import os
+import re
 import logging
 from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+
 from telegram import Update
 from telegram.ext import ApplicationBuilder, MessageHandler, filters, ContextTypes
 
 from recipe import scrape_recipe, push_to_notion
-
-load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if not TELEGRAM_BOT_TOKEN:
@@ -14,18 +16,31 @@ if not TELEGRAM_BOT_TOKEN:
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def extract_url(text: str) -> str | None:
+    match = URL_RE.search(text or "")
+    if not match:
+        return None
+    return match.group(0).rstrip(").,]}>\"'")
+
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text.strip()
+    if not update.message or not update.message.text:
+        return
 
-    if not text.startswith("http"):
+    text = update.message.text.strip()
+    url = extract_url(text)
+
+    if not url:
         await update.message.reply_text("Send me a recipe URL and I'll save it to Notion.")
         return
 
     await update.message.reply_text("Scraping recipe...")
 
     try:
-        recipe = scrape_recipe(text)
+        recipe = scrape_recipe(url)
     except Exception as e:
         await update.message.reply_text(f"Couldn't scrape that page: {e}")
         return
@@ -35,7 +50,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         notion_url = push_to_notion(recipe)
     except Exception as e:
-        await update.message.reply_text(f"Saved the recipe but couldn't push to Notion: {e}")
+        await update.message.reply_text(f"Couldn't push to Notion: {e}")
         return
 
     await update.message.reply_text(f"Done! {recipe['title']} saved.\n{notion_url}")

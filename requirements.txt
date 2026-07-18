@@ -1,4 +1,5 @@
-recipe-scrapers
-notion-client
-python-dotenv
-python-telegram-bot
+recipe-scrapers>=15.0.0
+notion-client>=2.7.0
+python-dotenv>=1.0.0
+python-telegram-bot>=21.0
+requests>=2.31.0

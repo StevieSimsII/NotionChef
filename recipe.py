@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from recipe_scrapers import scrape_html
 from notion_client import Client
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 NOTION_TOKEN = os.getenv("NOTION_TOKEN")
 DATABASE_ID = os.getenv("NOTION_DATABASE_ID")
@@ -26,7 +26,7 @@ def scrape_recipe(url):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"}
     response = requests.get(url, headers=headers, timeout=15)
     response.raise_for_status()
-    scraper = scrape_html(response.text, org_url=url, wild_mode=True)
+    scraper = scrape_html(response.text, org_url=url, supported_only=False)
     raw_instructions = scraper.instructions_list()
     if not raw_instructions:
         # Fall back to splitting the single instructions string
@@ -35,7 +35,8 @@ def scrape_recipe(url):
 
     def safe(fn, default=None):
         try:
-            return fn()
+            value = fn()
+            return default if value is None else value
         except Exception:
             return default
 
@@ -48,13 +49,14 @@ def scrape_recipe(url):
         "total_time": parse_time(safe(scraper.total_time)),
         "ingredients": safe(scraper.ingredients, []),
         "instructions": raw_instructions,
-        "tags": safe(lambda: scraper.tags(), []),
+        "tags": safe(scraper.keywords, []),
     }
 
 
 def rich_text(content):
     # Notion rich_text blocks have a 2000 char limit per item
-    chunks = [content[i:i+2000] for i in range(0, len(content), 2000)]
+    content = content or ""
+    chunks = [content[i:i+2000] for i in range(0, len(content), 2000)] or [""]
     return [{"type": "text", "text": {"content": chunk}} for chunk in chunks]
 
 
@@ -72,7 +74,10 @@ def build_blocks(recipe, notes=None):
     if recipe["total_time"]:
         meta_lines.append(f"Total Time: {recipe['total_time']}")
     if recipe["tags"]:
-        meta_lines.append(f"Tags: {', '.join(recipe['tags'])}")
+        tags = recipe["tags"]
+        if isinstance(tags, str):
+            tags = [tags]
+        meta_lines.append(f"Tags: {', '.join(tags)}")
 
     # Source as a hyperlink
     if recipe["url"]:
@@ -102,7 +107,7 @@ def build_blocks(recipe, notes=None):
         "type": "heading_2",
         "heading_2": {"rich_text": rich_text("Ingredients")},
     })
-    for ingredient in recipe["ingredients"]:
+    for ingredient in recipe["ingredients"] or []:
         blocks.append({
             "object": "block",
             "type": "bulleted_list_item",
@@ -115,7 +120,7 @@ def build_blocks(recipe, notes=None):
         "type": "heading_2",
         "heading_2": {"rich_text": rich_text("Instructions")},
     })
-    for step in recipe["instructions"]:
+    for step in recipe["instructions"] or []:
         blocks.append({
             "object": "block",
             "type": "numbered_list_item",
@@ -138,15 +143,34 @@ def build_blocks(recipe, notes=None):
     return blocks
 
 
-def push_to_notion(recipe, notes=None):
-    client = Client(auth=NOTION_TOKEN)
+def get_data_source_id(client, database_id):
+    """Resolve a Notion database ID to its primary data source ID (API 2025-09-03)."""
+    database = client.databases.retrieve(database_id=database_id)
+    data_sources = database.get("data_sources") or []
+    if not data_sources:
+        raise RuntimeError(
+            f"No data sources found for database {database_id}. "
+            "Re-run setup_notion.py or check the integration's access."
+        )
+    return data_sources[0]["id"]
 
+
+def push_to_notion(recipe, notes=None):
+    token = os.getenv("NOTION_TOKEN") or NOTION_TOKEN
+    database_id = os.getenv("NOTION_DATABASE_ID") or DATABASE_ID
+    if not token:
+        raise RuntimeError("NOTION_TOKEN not set. Add it to your .env file.")
+    if not database_id:
+        raise RuntimeError("NOTION_DATABASE_ID not set. Run setup_notion.py first.")
+
+    client = Client(auth=token)
+    data_source_id = get_data_source_id(client, database_id)
     blocks = build_blocks(recipe, notes=notes)
 
     page = client.pages.create(
-        parent={"database_id": DATABASE_ID},
+        parent={"type": "data_source_id", "data_source_id": data_source_id},
         properties={
-            "Name": {"title": [{"text": {"content": recipe["title"]}}]},
+            "Name": {"title": [{"text": {"content": recipe["title"][:2000]}}]},
         },
         children=blocks[:100],
     )
@@ -167,9 +191,9 @@ def main():
     parser.add_argument("--notes", help="Optional notes to append to the recipe", default=None)
     args = parser.parse_args()
 
-    if not NOTION_TOKEN:
+    if not os.getenv("NOTION_TOKEN"):
         sys.exit("Error: NOTION_TOKEN not set. Add it to your .env file.")
-    if not DATABASE_ID:
+    if not os.getenv("NOTION_DATABASE_ID"):
         sys.exit("Error: NOTION_DATABASE_ID not set. Run `python setup_notion.py` first.")
 
     print(f"Scraping {args.url} ...")
